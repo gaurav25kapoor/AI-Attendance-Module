@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 import io
 import os
+from datetime import datetime, timezone
 
 app = FastAPI()
 
@@ -38,6 +39,11 @@ anti_spoof = AntiSpoofPredict(0)
 print("SilentFace models loaded")
 
 registered_users = []
+attendance_active = False
+attendance_started_at = None
+attendance_records = []
+
+SIMILARITY_THRESHOLD = 0.45
 
 
 def get_embedding(image_bytes):
@@ -95,6 +101,84 @@ def check_spoof(image_bytes):
     return label == 1, float(confidence)
 
 
+def find_student(student_id: str):
+    for user in registered_users:
+        if user["name"] == student_id:
+            return user
+    return None
+
+
+def upsert_student(student_id: str, embedding):
+    global registered_users
+
+    for index, user in enumerate(registered_users):
+        if user["name"] == student_id:
+            registered_users[index] = {
+                "name": student_id,
+                "embedding": embedding,
+            }
+            return
+
+    registered_users.append({
+        "name": student_id,
+        "embedding": embedding,
+    })
+
+
+def cosine_similarity(a, b):
+    return float(
+        np.dot(a, b)
+        / (np.linalg.norm(a) * np.linalg.norm(b))
+    )
+
+
+def verify_student_face(student_id: str, image_bytes):
+    student = find_student(student_id)
+
+    if student is None:
+        return {
+            "success": False,
+            "message": "Student not registered",
+        }
+
+    is_real, spoof_confidence = check_spoof(image_bytes)
+
+    if not is_real:
+        return {
+            "success": False,
+            "verified": False,
+            "message": "Spoof attack detected",
+            "spoof_confidence": spoof_confidence,
+        }
+
+    live_embedding = get_embedding(image_bytes)
+
+    if live_embedding is None:
+        return {
+            "success": False,
+            "message": "No face detected",
+        }
+
+    similarity = cosine_similarity(
+        student["embedding"],
+        live_embedding,
+    )
+
+    verified = similarity > SIMILARITY_THRESHOLD
+
+    return {
+        "success": True,
+        "verified": bool(verified),
+        "similarity": similarity,
+        "spoof_confidence": spoof_confidence,
+        "message": (
+            "Identity verified"
+            if verified
+            else "Face does not match registered student"
+        ),
+    }
+
+
 @app.get("/")
 def home():
     return {
@@ -119,15 +203,131 @@ async def register_face(
             "message": "No face detected"
         }
 
-    registered_users.append({
-        "name": name,
-        "embedding": embedding
-    })
+    upsert_student(name, embedding)
 
     return {
         "success": True,
         "message": f"{name} registered successfully",
         "total_users": len(registered_users)
+    }
+
+
+@app.post("/attendance/start")
+def start_attendance():
+    global attendance_active, attendance_started_at, attendance_records
+
+    if attendance_active:
+        return {
+            "success": False,
+            "message": "Attendance session is already active",
+            "started_at": attendance_started_at,
+        }
+
+    attendance_active = True
+    attendance_started_at = datetime.now(timezone.utc).isoformat()
+    attendance_records = []
+
+    return {
+        "success": True,
+        "message": "Attendance session started",
+        "started_at": attendance_started_at,
+    }
+
+
+@app.post("/attendance/stop")
+def stop_attendance():
+    global attendance_active, attendance_started_at
+
+    if not attendance_active:
+        return {
+            "success": False,
+            "message": "No active attendance session",
+        }
+
+    attendance_active = False
+
+    return {
+        "success": True,
+        "message": "Attendance session stopped",
+        "marked_count": len(attendance_records),
+        "marked_students": [
+            record["student_id"]
+            for record in attendance_records
+        ],
+    }
+
+
+@app.get("/attendance/status")
+def attendance_status():
+    return {
+        "active": attendance_active,
+        "started_at": attendance_started_at,
+        "marked_count": len(attendance_records),
+        "marked_students": [
+            record["student_id"]
+            for record in attendance_records
+        ],
+    }
+
+
+@app.get("/students/{student_id}/status")
+def student_status(student_id: str):
+    already_marked = any(
+        record["student_id"] == student_id
+        for record in attendance_records
+    )
+
+    return {
+        "student_id": student_id,
+        "registered": find_student(student_id) is not None,
+        "attendance_active": attendance_active,
+        "already_marked": already_marked,
+    }
+
+
+@app.post("/students/{student_id}/mark-attendance")
+async def mark_attendance(
+    student_id: str,
+    file: UploadFile = File(...)
+):
+    global attendance_records
+
+    if not attendance_active:
+        return {
+            "success": False,
+            "message": "Attendance session is not active",
+        }
+
+    if any(
+        record["student_id"] == student_id
+        for record in attendance_records
+    ):
+        return {
+            "success": False,
+            "message": "Attendance already marked for this session",
+        }
+
+    image_bytes = await file.read()
+    result = verify_student_face(student_id, image_bytes)
+
+    if not result.get("success") or not result.get("verified"):
+        return result
+
+    marked_at = datetime.now(timezone.utc).isoformat()
+
+    attendance_records.append({
+        "student_id": student_id,
+        "marked_at": marked_at,
+        "similarity": result["similarity"],
+    })
+
+    return {
+        "success": True,
+        "verified": True,
+        "message": "Attendance marked successfully",
+        "similarity": result["similarity"],
+        "spoof_confidence": result["spoof_confidence"],
+        "marked_at": marked_at,
     }
 
 
