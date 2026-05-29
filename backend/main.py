@@ -1,3 +1,8 @@
+from redis_client import redis_client
+
+import json
+import time
+
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -389,3 +394,40 @@ async def verify_face(file: UploadFile = File(...)):
         "similarity": float(best_similarity),
         "spoof_confidence": spoof_confidence
     }
+
+@app.post("/start-attendance")
+def start_attendance():
+
+        redis_client.setex(
+            "attendance:session",
+            30,
+            json.dumps({
+                "active": True,
+                "started_at": time.time()
+            })
+        )
+
+        return {
+            "success": True,
+            "message": "Attendance started"
+        }
+
+
+@app.get("/attendance-session")
+def attendance_session():
+
+    session = redis_client.get(
+
+        "attendance:session"
+
+    )
+
+    if not session:
+
+        return {
+
+            "active": False
+
+        }
+
+    return json.loads(session)
