@@ -1,18 +1,113 @@
 import axios from "axios";
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+import { getApiBaseUrl } from "./api-base-url";
+import { clearAuthToken, getAuthToken, setAuthToken } from "./auth";
+
+export const API_BASE_URL = getApiBaseUrl();
+
+if (!API_BASE_URL && process.env.NODE_ENV === "production") {
+  console.error(
+    "NEXT_PUBLIC_API_URL is missing. On Vercel, set a public HTTPS tunnel URL.",
+  );
+}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
 });
 
+api.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+export type StudentProfile = {
+  email: string;
+  student_id?: string;
+  name: string;
+  face_registered: boolean;
+  face_registered_at?: string | null;
+  created_at?: string | null;
+};
+
 export type AttendanceStatus = {
   active: boolean;
   started_at: string | null;
   marked_count: number;
-  marked_students: string[];
+  marked_students: {
+    email: string;
+    name: string;
+    marked_at: string;
+  }[];
 };
+
+export async function registerStudent(name: string, scans: Blob[]) {
+  const formData = new FormData();
+  formData.append("name", name.trim());
+  scans.forEach((scan, index) => {
+    formData.append("files", scan, `scan-${index}.jpg`);
+  });
+
+  const { data } = await api.post<{
+    success: boolean;
+    message: string;
+    id?: string;
+    student_id?: string;
+    token?: string;
+    student?: StudentProfile;
+    scans_used?: number;
+  }>("/register-student", formData);
+
+  if (data.success && data.token) {
+    setAuthToken(data.token);
+  }
+
+  return {
+    ...data,
+    id: data.id ?? data.student_id ?? data.student?.student_id,
+  };
+}
+
+export async function loginWithFace(scan: Blob) {
+  const formData = new FormData();
+  formData.append("file", scan, "login.jpg");
+
+  const { data } = await api.post<{
+    success: boolean;
+    message: string;
+    token?: string;
+    student?: StudentProfile;
+    similarity?: number;
+  }>("/auth/login", formData);
+
+  if (data.success && data.token) {
+    setAuthToken(data.token);
+  }
+
+  return data;
+}
+
+export function logout() {
+  clearAuthToken();
+}
+
+export async function getMe() {
+  const { data } = await api.get<{
+    success: boolean;
+    student: StudentProfile;
+  }>("/auth/me");
+  return data.student;
+}
+
+export async function listStudents() {
+  const { data } = await api.get<{
+    success: boolean;
+    students: StudentProfile[];
+  }>("/students");
+  return data.students;
+}
 
 export async function startAttendance() {
   const { data } = await api.post<{
@@ -28,7 +123,7 @@ export async function stopAttendance() {
     success: boolean;
     message: string;
     marked_count?: number;
-    marked_students?: string[];
+    marked_students?: AttendanceStatus["marked_students"];
   }>("/attendance/stop");
   return data;
 }
@@ -38,19 +133,7 @@ export async function getAttendanceStatus() {
   return data;
 }
 
-export async function registerFace(studentId: string, file: Blob | File) {
-  const formData = new FormData();
-  formData.append("name", studentId);
-  formData.append("file", file, "face.jpg");
-  const { data } = await api.post<{
-    success: boolean;
-    message: string;
-    total_users?: number;
-  }>("/register-face", formData);
-  return data;
-}
-
-export async function markAttendance(studentId: string, file: Blob | File) {
+export async function markAttendance(file: Blob | File) {
   const formData = new FormData();
   formData.append("file", file, "webcam.jpg");
   const { data } = await api.post<{
@@ -60,16 +143,19 @@ export async function markAttendance(studentId: string, file: Blob | File) {
     similarity?: number;
     spoof_confidence?: number;
     marked_at?: string;
-  }>(`/students/${encodeURIComponent(studentId)}/mark-attendance`, formData);
+    student?: StudentProfile;
+  }>("/students/me/mark-attendance", formData);
   return data;
 }
 
-export async function getStudentStatus(studentId: string) {
+export async function getStudentStatus() {
   const { data } = await api.get<{
     student_id: string;
+    email: string;
+    name: string;
     registered: boolean;
     attendance_active: boolean;
     already_marked: boolean;
-  }>(`/students/${encodeURIComponent(studentId)}/status`);
+  }>("/students/me/status");
   return data;
 }

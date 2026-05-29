@@ -1,7 +1,11 @@
 import type { NextConfig } from "next";
 
+import { assertVercelApiEnv } from "./lib/vercel-env-check";
+
+assertVercelApiEnv();
+
 const nextConfig: NextConfig = {
-  /* config options here */
+  allowedDevOrigins: ["192.168.20.54"],
 };
 
 export default nextConfig;

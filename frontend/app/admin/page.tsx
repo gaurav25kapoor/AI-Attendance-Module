@@ -5,21 +5,29 @@ import { useCallback, useEffect, useState } from "react";
 
 import {
   getAttendanceStatus,
+  listStudents,
   startAttendance,
   stopAttendance,
   type AttendanceStatus,
+  type StudentProfile,
 } from "@/lib/api";
 
 export default function AdminPage() {
   const [status, setStatus] = useState<AttendanceStatus | null>(null);
+  const [students, setStudents] = useState<StudentProfile[]>([]);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [polling, setPolling] = useState(true);
 
   const refreshStatus = useCallback(async () => {
     try {
-      const data = await getAttendanceStatus();
-      setStatus(data);
+      const [attendance, roster] = await Promise.all([
+        getAttendanceStatus(),
+        listStudents(),
+      ]);
+      setStatus(attendance);
+      setStudents(roster);
+      setMessage("");
     } catch {
       setMessage("Could not reach the attendance API. Is the backend running?");
     }
@@ -74,9 +82,13 @@ export default function AdminPage() {
     message.includes("stopped") ||
     message.includes("marked");
 
+  const markedEmails = new Set(
+    status?.marked_students.map((student) => student.email) ?? []
+  );
+
   return (
     <main className="min-h-screen bg-black text-white px-6 py-10">
-      <div className="max-w-3xl mx-auto space-y-8">
+      <div className="max-w-5xl mx-auto space-y-8">
         <div>
           <Link
             href="/"
@@ -84,10 +96,10 @@ export default function AdminPage() {
           >
             ← Home
           </Link>
-          <h1 className="text-4xl font-bold mb-2">Admin</h1>
+          <h1 className="text-4xl font-bold mb-2">Teacher / Admin</h1>
           <p className="text-zinc-400">
-            Start or stop the attendance window. Students can mark attendance on
-            their personal pages only while a session is active.
+            Start or stop the attendance window and view enrolled students by
+            name and face registration status.
           </p>
         </div>
 
@@ -157,18 +169,19 @@ export default function AdminPage() {
               {status.marked_students.length === 0 ? (
                 <p className="text-zinc-500">No students have marked yet.</p>
               ) : (
-                <ul className="flex flex-wrap gap-2">
-                  {status.marked_students.map((id) => (
+                <ul className="space-y-2">
+                  {status.marked_students.map((student) => (
                     <li
-                      key={id}
-                      className="bg-zinc-800 px-4 py-2 rounded-xl text-sm"
+                      key={student.email}
+                      className="bg-zinc-800 px-4 py-3 rounded-xl text-sm flex flex-wrap gap-x-4 gap-y-1"
                     >
-                      <Link
-                        href={`/student/${encodeURIComponent(id)}`}
-                        className="hover:text-blue-400"
-                      >
-                        {id}
-                      </Link>
+                      <span className="font-medium text-white">
+                        {student.name}
+                      </span>
+                      <span className="text-zinc-400">{student.email}</span>
+                      <span className="text-zinc-500">
+                        {new Date(student.marked_at).toLocaleString()}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -177,12 +190,85 @@ export default function AdminPage() {
           )}
         </div>
 
+        <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-8 space-y-4 overflow-x-auto">
+          <h2 className="text-2xl font-semibold">Student roster</h2>
+          <p className="text-zinc-400 text-sm">
+            Each student is identified by the name and face scans from signup.
+          </p>
+
+          {students.length === 0 ? (
+            <p className="text-zinc-500">No student accounts yet.</p>
+          ) : (
+            <table className="w-full text-left text-sm min-w-[640px]">
+              <thead>
+                <tr className="text-zinc-400 border-b border-zinc-800">
+                  <th className="py-3 pr-4 font-medium">Name</th>
+                  <th className="py-3 pr-4 font-medium">Student ID</th>
+                  <th className="py-3 pr-4 font-medium">Face</th>
+                  <th className="py-3 pr-4 font-medium">Registered at</th>
+                  <th className="py-3 font-medium">This session</th>
+                </tr>
+              </thead>
+              <tbody>
+                {students.map((student) => (
+                  <tr
+                    key={student.email}
+                    className="border-b border-zinc-800/80 last:border-0"
+                  >
+                    <td className="py-3 pr-4 text-white">{student.name}</td>
+                    <td className="py-3 pr-4 font-mono text-zinc-300 text-xs">
+                      {student.student_id ??
+                        student.email.split("@")[0].slice(0, 8)}
+                    </td>
+                    <td className="py-3 pr-4">
+                      <span
+                        className={
+                          student.face_registered
+                            ? "text-green-400"
+                            : "text-amber-400"
+                        }
+                      >
+                        {student.face_registered
+                          ? `Linked to ${student.name}`
+                          : "Pending"}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-4 text-zinc-500">
+                      {student.face_registered_at
+                        ? new Date(
+                            student.face_registered_at
+                          ).toLocaleString()
+                        : "—"}
+                    </td>
+                    <td className="py-3">
+                      {markedEmails.has(student.email) ? (
+                        <span className="text-green-400">Present</span>
+                      ) : sessionActive ? (
+                        <span className="text-zinc-500">Not yet</span>
+                      ) : (
+                        <span className="text-zinc-600">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
         <p className="text-zinc-500 text-sm">
-          Share student links like{" "}
-          <code className="text-zinc-300 bg-zinc-900 px-2 py-1 rounded">
-            /student/roll-number
-          </code>{" "}
-          so each student can register their face and mark attendance.
+          Students sign up at{" "}
+          <Link
+            href="/register-student"
+            className="text-blue-400 hover:text-blue-300"
+          >
+            /register-student
+          </Link>{" "}
+          (name + face scans), then sign in at{" "}
+          <Link href="/login" className="text-blue-400 hover:text-blue-300">
+            /login
+          </Link>{" "}
+          to mark attendance.
         </p>
 
         {message && (

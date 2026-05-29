@@ -1,109 +1,122 @@
-# AI Attendance Module - Backend Setup
+# AI Attendance — Backend
 
-## 1. Clone Repository
+FastAPI service for face-based student attendance. It registers face embeddings with [InsightFace](https://github.com/deepinsight/insightface), checks liveness with [Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing), and stores student accounts and sessions on the **local filesystem** (JSON under `backend/data/`).
 
-bash git clone https://github.com/gaurav25kapoor/AI-Attendance-Module.git cd AI-Attendance-Module/backend 
+## Features
 
----
+- Student signup, login, and bearer-token sessions
+- Face registration (`POST /register-face`, authenticated)
+- Attendance sessions: start, stop, and live status
+- Per-student attendance marking with face match + anti-spoof checks
+- Teacher listing of enrolled students (`GET /students`)
 
-## 2. Create Virtual Environment
+## Run the server
 
-### macOS / Linux
+From the `backend/` directory (virtualenv activated):
 
-bash python3 -m venv venv source venv/bin/activate 
+```bash
+cd backend
+source venv/bin/activate   # Windows: venv\Scripts\activate
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
 
-### Windows
+- Health check: [http://127.0.0.1:8000](http://127.0.0.1:8000)
+- API docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 
-bash python -m venv venv venv\Scripts\activate 
+First startup can take a minute while InsightFace and anti-spoof models load.
 
----
+## System requirements
 
-## 3. Install Dependencies
+| Requirement | Notes |
+|-------------|--------|
+| **Python** | 3.9+ (3.10+ recommended) |
+| **Disk** | Space for InsightFace `buffalo_l` weights, anti-spoof models, and `data/` (student JSON files) |
+| **RAM** | Several GB recommended when loading InsightFace + PyTorch anti-spoof models |
+| **Camera** | Not required on the server; clients send images via HTTP |
 
-bash pip install -r requirements.txt 
+No Redis or external database is required.
 
----
+## Local data storage
 
-## 4. Start Redis
+All persistence lives under `backend/data/`:
 
-### Using Docker
+| Path | Contents |
+|------|----------|
+| `data/students/*.json` | One file per student (email, name, password hash, face embedding) |
+| `data/students_index.json` | List of enrolled emails |
+| `data/sessions/*.json` | Login tokens with expiry |
+| `data/kv/` | Short-lived key/value records (legacy demo routes) |
 
-bash docker run -d \ --name redis-attendance \ -p 6379:6379 \ redis 
+Student data is **not** committed to git (see repo `.gitignore`). Back up `backend/data/` if you need to preserve enrollments between machines.
 
-Verify Redis:
+Verify storage:
 
-bash redis-cli ping 
+```bash
+python test_local_db.py
+```
 
-Expected Output:
+## Python dependencies
 
-bash PONG 
+```bash
+cd backend
+python -m venv venv
+source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+```
 
----
+## Project layout
 
-## 5. Run Backend
+```
+backend/
+├── main.py              # FastAPI app and routes
+├── auth_utils.py        # Password hashing
+├── student_store.py     # Filesystem-backed student CRUD
+├── local_db.py          # Paths and JSON helpers
+├── data/                # Local database (created at runtime)
+├── requirements.txt
+├── resources/
+│   └── anti_spoof_models/
+└── src/
+```
 
-bash uvicorn main:app --reload 
+## Setup
 
-Backend runs at:
+1. **Install dependencies** (see above).
+2. **Ensure anti-spoof models exist** under `resources/anti_spoof_models/`.
+3. **Run the API**
 
-text http://127.0.0.1:8000 
+   ```bash
+   uvicorn main:app --reload --host 0.0.0.0 --port 8000
+   ```
 
-Swagger Documentation:
+   On first request, `data/` directories are created automatically.
 
-text http://127.0.0.1:8000/docs 
+## API overview
 
----
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/` | Health message |
+| `POST` | `/register-student` | Register with name + face scans (returns `id`) |
+| `POST` | `/auth/login` | Login, returns bearer token |
+| `GET` | `/auth/me` | Current student (requires `Authorization: Bearer <token>`) |
+| `GET` | `/students` | List students (teacher/admin use) |
+| `POST` | `/register-face` | Register face embedding (authenticated) |
+| `POST` | `/attendance/start` | Start attendance window |
+| `POST` | `/attendance/stop` | Stop session, return marked list |
+| `GET` | `/attendance/status` | Session active flag and marked students |
+| `GET` | `/students/me/status` | Face registered / session / already marked |
+| `POST` | `/students/me/mark-attendance` | Mark attendance with webcam image |
 
-## Available APIs
+Legacy/demo routes (`/verify-face`, `/start-attendance`, `/attendance-session`) may still exist for older flows.
 
-### Register User
+## Configuration
 
-http POST /register-face 
+- **Data directory**: change `DATA_DIR` in `local_db.py` if you want a different path.
+- **CORS**: local dev origins in `main.py`, plus `FRONTEND_URL` / `CORS_ORIGINS` from `.env`, and `https://*.vercel.app` via regex (for Vercel-hosted frontend). See `.env.example`.
+- **Vercel + laptop backend**: expose this API with an HTTPS tunnel (ngrok / Cloudflare); set `NEXT_PUBLIC_API_URL` on Vercel. Details: [`../frontend/README.md`](../frontend/README.md#deploy-frontend-on-vercel-backend-on-your-laptop).
+- **Face match threshold**: `SIMILARITY_THRESHOLD` in `main.py` (default `0.45`).
+- **Session TTL**: `SESSION_TTL_SECONDS` (default 7 days).
 
-Registers a student with name and reference image.
+## Related
 
----
-
-### Verify Face
-
-http POST /verify-face 
-
-Verifies identity and performs anti-spoofing checks.
-
----
-
-### Start Attendance Session
-
-http POST /start-attendance 
-
-Starts a 30-second attendance window.
-
----
-
-### Check Attendance Session
-
-http GET /attendance-session 
-
-Returns whether attendance is currently active.
-
----
-
-## Project Components
-
-- FastAPI Backend
-- InsightFace Face Recognition
-- Silent Face Anti-Spoofing
-- Redis Session Management
-- Next.js Frontend
-
----
-
-## Development
-
-Start backend:
-
-bash uvicorn main:app --reload 
-
-Stop backend:
-
-bash CTRL + C 
+- Frontend: [`../frontend/README.md`](../frontend/README.md)
